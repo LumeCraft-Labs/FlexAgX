@@ -41,6 +41,20 @@ FA_DITHER_FP16
 //!MAXIMUM 3.0
 0.0
 
+//!PARAM SingleFrameAE
+//!DESC Use current-frame automatic exposure
+//!TYPE int
+//!MINIMUM 0
+//!MAXIMUM 1
+1
+
+//!PARAM AutoHighlightKnee
+//!DESC Automatically derive the highlight knee from the current frame
+//!TYPE int
+//!MINIMUM 0
+//!MAXIMUM 1
+1
+
 //!PARAM HighlightKnee
 //!DESC Manual highlight knee
 //!TYPE float
@@ -77,8 +91,344 @@ FA_DITHER_FP16
 6500.0
 
 
+//!BUFFER FA_LITE_STATE
+//!VAR uint fa_lite_hist[259]
+//!VAR float fa_lite_gain
+//!VAR float fa_lite_join
+//!VAR float fa_lite_target_ev
+//!STORAGE
+
+
+//!HOOK OUTPUT
+//!BIND FA_LITE_STATE
+//!SAVE FA_LITE_INIT
+//!DESC [FlexAgX_lite_RT] initialize current-frame statistics
+//!WIDTH 256
+//!HEIGHT 1
+//!WHEN SingleFrameAE 0 > OverallStrength 0 > *
+//!COMPUTE 256 1 256 1
+
+void hook() {
+    uint lane = gl_LocalInvocationID.x;
+    for (uint i = lane; i < 259u; i += 256u)
+        fa_lite_hist[i] = 0u;
+    if (lane == 0u) {
+        fa_lite_gain = 1.0;
+        fa_lite_join = 0.5;
+        fa_lite_target_ev = 0.0;
+    }
+    imageStore(
+        out_image, ivec2(gl_GlobalInvocationID.xy), vec4(0.0));
+}
+
 //!HOOK OUTPUT
 //!BIND HOOKED
+//!BIND FA_LITE_STATE
+//!SAVE FA_LITE_STATS
+//!DESC [FlexAgX_lite_RT] collect current-frame statistics
+//!WHEN SingleFrameAE 0 > OverallStrength 0 > *
+//!COMPONENTS 1
+//!COMPUTE 128 128 16 16
+
+#define _FA_LITE_LOG_MIN (-12.47393)
+#define _FA_LITE_LOG_RANGE (16.499999)
+#define _FA_LITE_HIST_BINS (256)
+#define _FA_LITE_WEIGHT_SCALE (64.0)
+#define _FA_LITE_WEIGHT_FALLOFF (0.85)
+#define _FA_LITE_CLIP_MAX (0.985)
+
+const vec3 FA_LITE_LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+shared uint fa_lite_local_hist[256];
+shared uint fa_lite_local_valid;
+shared uint fa_lite_local_bright;
+shared uint fa_lite_local_samples;
+
+float FA_LiteSRGBDecode1(float c) {
+    c = max(c, 0.0);
+    return (c <= 0.04045)
+        ? c / 12.92
+        : pow((c + 0.055) / 1.055, 2.4);
+}
+
+float FA_LiteInputDecode1(float c) {
+    return (InputEncoding == FA_SRGB)
+        ? FA_LiteSRGBDecode1(c)
+        : pow(max(c, 0.0), 2.2);
+}
+
+vec3 FA_LiteDecode(vec3 c) {
+    return vec3(
+        FA_LiteInputDecode1(c.r),
+        FA_LiteInputDecode1(c.g),
+        FA_LiteInputDecode1(c.b));
+}
+
+bool FA_LiteInBounds(ivec2 p) {
+    return p.x >= 0 && p.y >= 0
+        && p.x < int(HOOKED_size.x)
+        && p.y < int(HOOKED_size.y);
+}
+
+vec3 FA_LiteSource(ivec2 p) {
+    return FA_LiteDecode(HOOKED_tex(HOOKED_map(p)).rgb);
+}
+
+void hook() {
+    const int tile = 8;
+    uint lane = gl_LocalInvocationID.y * 16u
+        + gl_LocalInvocationID.x;
+    ivec2 tileBase = ivec2(gl_GlobalInvocationID.xy) * tile;
+
+    fa_lite_local_hist[lane] = 0u;
+    if (lane == 0u) {
+        fa_lite_local_valid = 0u;
+        fa_lite_local_bright = 0u;
+        fa_lite_local_samples = 0u;
+    }
+    barrier();
+
+    vec2 halfSize = 0.5 * HOOKED_size;
+    float invDiag2 = 1.0 / dot(halfSize, halfSize);
+    float minLinear = exp2(_FA_LITE_LOG_MIN);
+
+    for (int y = 0; y < tile; ++y) {
+        for (int x = 0; x < tile; ++x) {
+            ivec2 p = tileBase + ivec2(x, y);
+            if (!FA_LiteInBounds(p))
+                continue;
+
+            vec3 c = max(FA_LiteSource(p), vec3(0.0));
+            float Y = dot(c, FA_LITE_LUMA);
+            float cMax = max(c.r, max(c.g, c.b));
+            vec2 offset = vec2(p) + vec2(0.5) - halfSize;
+            float weight = clamp(
+                1.0 - _FA_LITE_WEIGHT_FALLOFF
+                    * dot(offset, offset) * invDiag2,
+                0.0, 1.0);
+            uint sampleWeight = uint(
+                weight * _FA_LITE_WEIGHT_SCALE + 0.5);
+
+            imageStore(out_image, p, vec4(Y));
+            atomicAdd(fa_lite_local_samples, sampleWeight);
+            if (cMax > 0.0) {
+                float index = (
+                    log2(max(Y, minLinear)) - _FA_LITE_LOG_MIN)
+                    * float(_FA_LITE_HIST_BINS)
+                    / _FA_LITE_LOG_RANGE;
+                int bin = clamp(
+                    int(floor(index)),
+                    0, _FA_LITE_HIST_BINS - 1);
+                atomicAdd(fa_lite_local_hist[bin], sampleWeight);
+                atomicAdd(fa_lite_local_valid, sampleWeight);
+                if (cMax >= _FA_LITE_CLIP_MAX)
+                    atomicAdd(fa_lite_local_bright, sampleWeight);
+            }
+        }
+    }
+    barrier();
+
+    uint count = fa_lite_local_hist[lane];
+    if (count != 0u)
+        atomicAdd(fa_lite_hist[lane], count);
+    if (lane == 0u) {
+        if (fa_lite_local_valid != 0u)
+            atomicAdd(fa_lite_hist[256], fa_lite_local_valid);
+        if (fa_lite_local_bright != 0u)
+            atomicAdd(fa_lite_hist[257], fa_lite_local_bright);
+        if (fa_lite_local_samples != 0u)
+            atomicAdd(fa_lite_hist[258], fa_lite_local_samples);
+    }
+}
+
+//!HOOK OUTPUT
+//!BIND FA_LITE_STATE
+//!SAVE FA_LITE_AE
+//!DESC [FlexAgX_lite_RT] derive automatic exposure and knee
+//!WIDTH 256
+//!HEIGHT 1
+//!WHEN SingleFrameAE 0 > OverallStrength 0 > *
+//!COMPUTE 256 1 256 1
+
+#define _FA_LITE_LOG_MIN (-12.47393)
+#define _FA_LITE_LOG_MAX (4.026069)
+#define _FA_LITE_LOG_RANGE (16.499999)
+#define _FA_LITE_EGREY_SRGB (-2.538048)
+#define _FA_LITE_EGREY_GAMMA22 (-2.786040)
+#define _FA_LITE_AE_MIN_T (64)
+#define _FA_LITE_AE_EV_LIMIT (1.5)
+#define _FA_LITE_AE_CLIP_LO (0.012)
+#define _FA_LITE_AE_CLIP_HI (0.12)
+#define _FA_LITE_AE_KEY_DARK_BIAS (0.60)
+#define _FA_LITE_AE_KEY_DARK_LO (-9.0)
+#define _FA_LITE_AE_KEY_DARK_HI (-4.0)
+#define _FA_LITE_AE_KEY_BRIGHT_BIAS (0.35)
+#define _FA_LITE_AE_KEY_BRIGHT_LO (0.0)
+#define _FA_LITE_AE_KEY_BRIGHT_HI (3.0)
+#define _FA_LITE_AE_TOP_HEADROOM (0.75)
+#define _FA_LITE_AE_TOP_PULL (0.60)
+#define _FA_LITE_AE_DARK_GATE_LO (-11.5)
+#define _FA_LITE_AE_DARK_GATE_HI (-8.5)
+#define _FA_LITE_AE_P_MID (0.50)
+#define _FA_LITE_AE_P_HIGH (0.90)
+#define _FA_LITE_AE_P_TOP (0.995)
+#define _FA_LITE_KNEE_MIN (0.40)
+#define _FA_LITE_KNEE_MAX (0.55)
+#define _FA_LITE_KNEE_TAIL_MAX_EV (2.0)
+#define _FA_LITE_KNEE_E90_LO (-6.0)
+#define _FA_LITE_KNEE_E90_HI (0.0)
+
+void hook() {
+    uint lane = gl_LocalInvocationID.x;
+    if (lane == 0u) {
+        uint total = fa_lite_hist[256];
+        uint bright = fa_lite_hist[257];
+        uint samples = fa_lite_hist[258];
+
+        float histogramSum = 0.0;
+        for (int i = 0; i < 256; ++i)
+            histogramSum += float(fa_lite_hist[i]);
+
+        float pMid = _FA_LITE_LOG_MAX;
+        float pHigh = _FA_LITE_LOG_MAX;
+        float pTop = _FA_LITE_LOG_MAX;
+        if (total >= uint(_FA_LITE_AE_MIN_T)
+                && histogramSum > 0.0) {
+            const float binWidth =
+                _FA_LITE_LOG_RANGE / 256.0;
+            float cumulative = 0.0;
+            bool foundMid = false;
+            bool foundHigh = false;
+            bool foundTop = false;
+            for (int i = 0; i < 256; ++i) {
+                float h = float(fa_lite_hist[i]) / histogramSum;
+                if (h <= 0.0)
+                    continue;
+                float previous = cumulative;
+                cumulative += h;
+                if (!foundMid && cumulative >= _FA_LITE_AE_P_MID) {
+                    pMid = _FA_LITE_LOG_MIN
+                        + (float(i)
+                           + clamp(
+                               (_FA_LITE_AE_P_MID - previous)
+                               / max(h, 1.0e-8),
+                               0.0, 1.0))
+                          * binWidth;
+                    foundMid = true;
+                }
+                if (!foundHigh && cumulative >= _FA_LITE_AE_P_HIGH) {
+                    pHigh = _FA_LITE_LOG_MIN
+                        + (float(i)
+                           + clamp(
+                               (_FA_LITE_AE_P_HIGH - previous)
+                               / max(h, 1.0e-8),
+                               0.0, 1.0))
+                          * binWidth;
+                    foundHigh = true;
+                }
+                if (!foundTop && cumulative >= _FA_LITE_AE_P_TOP) {
+                    pTop = _FA_LITE_LOG_MIN
+                        + (float(i)
+                           + clamp(
+                               (_FA_LITE_AE_P_TOP - previous)
+                               / max(h, 1.0e-8),
+                               0.0, 1.0))
+                          * binWidth;
+                    foundTop = true;
+                }
+            }
+            if (!foundMid) {
+                pMid = _FA_LITE_LOG_MAX;
+                pHigh = _FA_LITE_LOG_MAX;
+            } else if (!foundHigh) {
+                pHigh = pMid;
+            }
+            if (!foundTop)
+                pTop = _FA_LITE_LOG_MAX;
+        }
+
+        float brightFraction = samples > 0u
+            ? clamp(float(bright) / float(samples), 0.0, 1.0)
+            : 0.0;
+        float clipFactor = 1.0 - smoothstep(
+            _FA_LITE_AE_CLIP_LO,
+            _FA_LITE_AE_CLIP_HI,
+            brightFraction);
+        float eGrey = (OutputEncoding == FA_SRGB)
+            ? _FA_LITE_EGREY_SRGB
+            : _FA_LITE_EGREY_GAMMA22;
+        float darkGate = smoothstep(
+            _FA_LITE_AE_DARK_GATE_LO,
+            _FA_LITE_AE_DARK_GATE_HI,
+            pMid);
+        float keyBias =
+            -_FA_LITE_AE_KEY_DARK_BIAS
+                * (1.0 - smoothstep(
+                    _FA_LITE_AE_KEY_DARK_LO,
+                    _FA_LITE_AE_KEY_DARK_HI,
+                    pMid))
+            -_FA_LITE_AE_KEY_BRIGHT_BIAS
+                * smoothstep(
+                    _FA_LITE_AE_KEY_BRIGHT_LO,
+                    _FA_LITE_AE_KEY_BRIGHT_HI,
+                    pMid);
+
+        float targetEV = eGrey - pMid + keyBias;
+        if (targetEV < 0.0)
+            targetEV *= clipFactor;
+        float predictedTop = pTop + targetEV;
+        targetEV -= _FA_LITE_AE_TOP_PULL
+            * max(predictedTop
+                  - (_FA_LITE_LOG_MAX
+                     - _FA_LITE_AE_TOP_HEADROOM), 0.0);
+        if (targetEV > 0.0)
+            targetEV *= darkGate;
+        targetEV = clamp(
+            targetEV,
+            -_FA_LITE_AE_EV_LIMIT,
+            _FA_LITE_AE_EV_LIMIT);
+
+        if (total < uint(_FA_LITE_AE_MIN_T))
+            targetEV = 0.0;
+        float gainEV = min(
+            targetEV
+            + clamp(BrightnessOffset, -3.0, 3.0),
+            _FA_LITE_LOG_MAX);
+
+        float knee = HighlightKnee;
+        if (AutoHighlightKnee != 0) {
+            float eHigh = pHigh + clamp(
+                pTop - pHigh,
+                0.0,
+                _FA_LITE_KNEE_TAIL_MAX_EV);
+            knee = mix(
+                _FA_LITE_KNEE_MIN,
+                _FA_LITE_KNEE_MAX,
+                clamp(
+                    (eHigh - _FA_LITE_KNEE_E90_LO)
+                    / (_FA_LITE_KNEE_E90_HI
+                       - _FA_LITE_KNEE_E90_LO),
+                    0.0, 1.0));
+        }
+
+        fa_lite_target_ev = targetEV;
+        fa_lite_gain = exp2(gainEV);
+        fa_lite_join = min(
+            knee / max(fa_lite_gain, 1.0e-4), 0.85);
+    }
+
+    imageStore(
+        out_image, ivec2(gl_GlobalInvocationID.xy),
+        vec4(
+            lane == 0u ? fa_lite_gain : 0.0,
+            lane == 0u ? fa_lite_join : 0.0,
+            lane == 0u ? fa_lite_target_ev : 0.0,
+            1.0));
+}
+
+//!HOOK OUTPUT
+//!BIND HOOKED
+//!BIND FA_LITE_STATE
 //!DESC [FlexAgX_lite_RT] stateless tone map
 
 #define _FA_LOG_MIN (-12.47393)
@@ -291,9 +641,7 @@ float FA_BaseCurveSlope(float u, float gain) {
         alpha);
 }
 
-vec3 FA_ComposedCurve(vec3 u) {
-    float gain = exp2(BrightnessOffset);
-    float uK = min(HighlightKnee / max(gain, _FA_EPS_LUMA), 0.85);
+vec3 FA_ComposedCurve(vec3 u, float gain, float uK) {
     float y0 = FA_BaseCurve(uK, gain);
     float slope0 = FA_BaseCurveSlope(uK, gain);
     float secantHigh = (1.0 - y0)
@@ -697,11 +1045,25 @@ vec4 hook() {
 
     vec3 source = max(
         FA_Decode(originalEncoded.rgb), vec3(0.0));
+    float gain = exp2(BrightnessOffset);
+    float kneeJoin = min(
+        HighlightKnee / max(gain, _FA_EPS_LUMA), 0.85);
+    if (SingleFrameAE != 0
+            && FA_Finite1(fa_lite_gain)
+            && fa_lite_gain > 0.0) {
+        gain = fa_lite_gain;
+        kneeJoin = clamp(fa_lite_join, 0.0, 0.85);
+    }
+
     vec3 white = FA_Inset(vec3(1.0));
     vec3 toneInput = clamp(
         FA_Inset(source) / white, vec3(0.0), vec3(1.0));
     vec3 curved = clamp(
-        max(FA_Outset(FA_ComposedCurve(toneInput) * white), vec3(0.0)),
+        max(
+            FA_Outset(
+                FA_ComposedCurve(
+                    toneInput, gain, kneeJoin) * white),
+            vec3(0.0)),
         vec3(0.0), vec3(1.0));
 
     vec3 inputLab = FA_OklabFromLinear(source);

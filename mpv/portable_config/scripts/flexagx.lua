@@ -211,19 +211,26 @@ local function is_hdr_gamma(params)
     return false
 end
 
-local function output_is_hdr()
-    local target = mp.get_property_native("video-target-params")
-    if type(target) == "table" and target.gamma ~= nil then
-        return is_hdr_gamma(target), true
-    end
-
-    local output = mp.get_property_native("video-out-params")
-    if type(output) == "table" and output.gamma ~= nil then
-        return is_hdr_gamma(output), true
-    end
-
+local function pipeline_is_hdr()
     local source = mp.get_property_native("video-params")
-    return is_hdr_gamma(source), type(source) == "table"
+    local output = mp.get_property_native("video-out-params")
+    local target = mp.get_property_native("video-target-params")
+
+    local source_ready = false
+    if type(source) == "table"
+            and (source.gamma ~= nil or source.light ~= nil) then
+        source_ready = true
+    end
+
+    for _, params in ipairs({source, output, target}) do
+        if type(params) == "table"
+                and (params.gamma ~= nil or params.light ~= nil) then
+            if is_hdr_gamma(params) then
+                return true, true
+            end
+        end
+    end
+    return false, source_ready
 end
 
 local function select_profile()
@@ -237,8 +244,8 @@ local function select_profile()
         return nil, "invalid profile"
     end
 
-    local hdr, has_target = output_is_hdr()
-    if not has_target then
+    local hdr, has_transfer = pipeline_is_hdr()
+    if not has_transfer then
         return nil, "video transfer unavailable"
     end
     if hdr then
@@ -431,6 +438,7 @@ end
 
 mp.observe_property("video-target-params", "native", schedule_reconcile)
 mp.observe_property("video-out-params", "native", schedule_reconcile)
+mp.observe_property("video-params", "native", schedule_reconcile)
 mp.observe_property("glsl-shaders", "native", schedule_reconcile)
 mp.observe_property("glsl-shader-opts", "native", schedule_reconcile)
 mp.observe_property("speed", "number", function()
