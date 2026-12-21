@@ -1,8 +1,9 @@
+-- FlexAgX v2.0
 
 local msg = require "mp.msg"
 local options = {
     load = true,
-    profile = "full",
+    profile = "lite",
     hdr_policy = "bypass",
     full_shader = "~~/shaders/FlexAgX_RT.glsl",
     lite_shader = "~~/shaders/FlexAgX_lite_RT.glsl",
@@ -12,8 +13,6 @@ local options = {
     dither_mode = "mpv",
     dither_depth = 8,
 }
-
-local schedule_reconcile
 
 require "mp.options".read_options(options, "flexagx")
 
@@ -55,6 +54,8 @@ if incompat_check(mpv_ver_curr, min_major, min_minor, min_patch) then
         .. "，已终止脚本。")
     return
 end
+
+local schedule_reconcile
 
 local platform = mp.get_property("platform", "")
 local reset_epoch = 0

@@ -1,4 +1,12 @@
-// FlexAgX v2.0
+// 文档 https://github.com/hooke007/mpv_PlayKit/wiki/4_GLSL
+
+/*
+
+LICENSE:
+  --- RAW ver.
+  https://github.com/El-Greco1541/FlexAgX/blob/main/LICENSE
+
+*/
 
 
 //!PARAM InputEncoding
@@ -18,7 +26,7 @@ FA_GAMMA22
 //!TYPE float
 //!MINIMUM 0.0
 //!MAXIMUM 100.0
-100.0
+50.0
 
 //!PARAM Dithering
 //!DESC Enable FlexAgX output dithering
@@ -102,7 +110,7 @@ FA_DITHER_FP16
 //!HOOK OUTPUT
 //!BIND FA_LITE_STATE
 //!SAVE FA_LITE_INIT
-//!DESC [FlexAgX_lite_RT] initialize current-frame statistics
+//!DESC [FlexAgX_lite_RT] (v2.0) initialize current-frame statistics
 //!WIDTH 256
 //!HEIGHT 1
 //!WHEN SingleFrameAE 0 > OverallStrength 0 > *
@@ -125,7 +133,7 @@ void hook() {
 //!BIND HOOKED
 //!BIND FA_LITE_STATE
 //!SAVE FA_LITE_STATS
-//!DESC [FlexAgX_lite_RT] collect current-frame statistics
+//!DESC [FlexAgX_lite_RT] (v2.0) collect current-frame statistics
 //!WHEN SingleFrameAE 0 > OverallStrength 0 > *
 //!COMPONENTS 1
 //!COMPUTE 128 128 16 16
@@ -244,7 +252,7 @@ void hook() {
 //!HOOK OUTPUT
 //!BIND FA_LITE_STATE
 //!SAVE FA_LITE_AE
-//!DESC [FlexAgX_lite_RT] derive automatic exposure and knee
+//!DESC [FlexAgX_lite_RT] (v2.0) derive automatic exposure and knee
 //!WIDTH 256
 //!HEIGHT 1
 //!WHEN SingleFrameAE 0 > OverallStrength 0 > *
@@ -429,7 +437,7 @@ void hook() {
 //!HOOK OUTPUT
 //!BIND HOOKED
 //!BIND FA_LITE_STATE
-//!DESC [FlexAgX_lite_RT] stateless tone map
+//!DESC [FlexAgX_lite_RT] (v2.0) stateless tone map
 
 #define _FA_LOG_MIN (-12.47393)
 #define _FA_LOG_MAX (4.026069)

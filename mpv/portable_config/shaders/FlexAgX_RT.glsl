@@ -1,4 +1,12 @@
-// FlexAgX v2.0
+// 文档 https://github.com/hooke007/mpv_PlayKit/wiki/4_GLSL
+
+/*
+
+LICENSE:
+  --- RAW ver.
+  https://github.com/El-Greco1541/FlexAgX/blob/main/LICENSE
+
+*/
 
 
 //!PARAM InputEncoding
@@ -18,7 +26,7 @@ FA_GAMMA22
 //!TYPE float
 //!MINIMUM 0.0
 //!MAXIMUM 100.0
-100.0
+50.0
 
 //!PARAM Dithering
 //!DESC Enable FlexAgX output dithering
@@ -138,7 +146,7 @@ FA_DITHER_FP16
 //!HOOK OUTPUT
 //!BIND FA_STATE
 //!SAVE FA_INIT
-//!DESC [FlexAgX_RT] initialize persistent state
+//!DESC [FlexAgX_RT] (v2.0) initialize persistent state
 //!WIDTH 256
 //!HEIGHT 1
 //!COMPUTE 256 1 256 1
@@ -187,7 +195,7 @@ void hook() {
 //!BIND FA_STATE
 //!BIND FA_AWB_GROUPS
 //!SAVE FA_STATS_OUTPUT
-//!DESC [FlexAgX_RT] collect scene statistics
+//!DESC [FlexAgX_RT] (v2.0) collect scene statistics
 //!COMPUTE 128 128 16 16
 
 #define _FA_LOG_MIN (-12.47393)
@@ -567,7 +575,7 @@ void hook() {
 //!HOOK OUTPUT
 //!BIND FA_STATE
 //!SAVE FA_STATE_PASS
-//!DESC [FlexAgX_RT] update exposure and tone LUT
+//!DESC [FlexAgX_RT] (v2.0) update exposure and tone LUT
 //!WIDTH 256
 //!HEIGHT 1
 //!COMPUTE 256 1 256 1
@@ -1507,7 +1515,7 @@ void hook() {
 //!BIND FA_AWB_GROUPS
 //!BIND HOOKED
 //!SAVE FA_AWB_PASS
-//!DESC [FlexAgX_RT] fuse automatic white balance
+//!DESC [FlexAgX_RT] (v2.0) fuse automatic white balance
 //!WIDTH 256
 //!HEIGHT 1
 //!COMPUTE 256 1 256 1
@@ -2138,7 +2146,7 @@ void hook() {
 //!BIND HOOKED
 //!BIND FA_STATE
 //!SAVE FA_TONED
-//!DESC [FlexAgX_RT] apply tone curve and hue restoration
+//!DESC [FlexAgX_RT] (v2.0) apply tone curve and hue restoration
 //!COMPUTE 8 8
 
 #define _FA_LUT_SIZE (1024)
@@ -2338,7 +2346,7 @@ void hook() {
 //!HOOK OUTPUT
 //!BIND HOOKED
 //!BIND FA_TONED
-//!DESC [FlexAgX_RT] map gamut and encode output
+//!DESC [FlexAgX_RT] (v2.0) map gamut and encode output
 
 #define _FA_EPS_RATIO (1.0e-6)
 #define _FA_EPS_LUMA (1.0e-4)
