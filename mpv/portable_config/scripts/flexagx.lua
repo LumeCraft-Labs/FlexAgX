@@ -251,7 +251,7 @@ local function select_profile()
     end
     if hdr then
         local policy = lower(options.hdr_policy)
-        if policy == "bypass" or policy == "off" then
+        if policy == "bypass" then
             return nil, "HDR bypass"
         elseif policy == "full" or policy == "lite" then
             requested = policy
